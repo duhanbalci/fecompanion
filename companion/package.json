@@ -1,0 +1,14 @@
+{
+  "name": "spacing-overlay-companion",
+  "version": "1.0.0",
+  "type": "module",
+  "bin": {
+    "spacing-overlay-companion": "server.js"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0"
+  }
+}

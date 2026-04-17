@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "spacing-overlay": {
+      "command": "npx",
+      "args": ["-y", "spacing-overlay-companion"]
+    }
+  }
+}

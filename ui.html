@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 11px;
+    color: #222;
+  }
+  #toolbar {
+    padding: 8px 12px;
+    border-bottom: 1px solid #e5e5e5;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    background: #fafafa;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    flex-wrap: wrap;
+  }
+  #toolbar label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  button {
+    padding: 6px 12px;
+    border: 1px solid #ccc;
+    background: white;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  button:hover { background: #f0f0f0; }
+  button.primary { background: #18a0fb; color: white; border-color: #18a0fb; }
+  button.primary:hover { background: #0d8de0; }
+  #empty { padding: 40px; text-align: center; color: #888; }
+  #stage {
+    padding: 16px;
+    overflow: auto;
+    height: calc(100vh - 45px);
+    background: #f5f5f5;
+  }
+  .frame-wrap {
+    margin-bottom: 24px;
+    background: white;
+    border: 1px solid #e5e5e5;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .frame-title {
+    padding: 8px 12px;
+    background: #fafafa;
+    border-bottom: 1px solid #e5e5e5;
+    font-weight: 600;
+  }
+  .frame-canvas { position: relative; display: inline-block; }
+  .frame-canvas img { display: block; }
+  .frame-canvas svg { position: absolute; top: 0; left: 0; pointer-events: none; }
+  .legend { display: flex; gap: 12px; font-size: 10px; margin-left: auto; }
+  .legend-item { display: flex; align-items: center; gap: 4px; }
+  .legend-swatch { width: 12px; height: 12px; border-radius: 2px; }
+  .scale { font-size: 10px; color: #888; }
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <button id="download" class="primary">Download PNG</button>
+  <label><input type="checkbox" id="showGap" checked> gaps</label>
+  <label><input type="checkbox" id="showPad" checked> padding</label>
+  <label>min:
+    <input type="number" id="minValue" value="1" min="0" style="width:48px;">px
+  </label>
+  <label>depth:
+    <input type="number" id="maxDepth" value="99" min="1" style="width:48px;">
+  </label>
+  <label>outside if ≤:
+    <input type="number" id="outsideThreshold" value="12" min="0" style="width:48px;">px
+  </label>
+  <div class="legend">
+    <div class="legend-item"><div class="legend-swatch" style="background:#ff4f81"></div>gap</div>
+    <div class="legend-item"><div class="legend-swatch" style="background:#4f9eff"></div>padding</div>
+  </div>
+  <span class="scale" id="counter"></span>
+</div>
+
+<div id="empty" style="display:none">Select one or more frames in Figma.</div>
+<div id="stage"></div>
+
+<script>
+const SCALE = 2;
+const GAP_FILL = 'rgba(255, 79, 129, 0.35)';
+const GAP_STROKE = '#ff4f81';
+const PAD_FILL = 'rgba(79, 158, 255, 0.25)';
+const PAD_STROKE = '#4f9eff';
+
+const LABEL_H = 16;
+const LABEL_FONT = 11;
+const CHAR_W = 7;
+const LABEL_PAD_X = 5;
+const LEADER_OFFSET = 6;
+
+let frames = [];
+
+window.onmessage = (e) => {
+  const msg = e.data.pluginMessage;
+  if (!msg) return;
+  if (msg.type === 'empty') {
+    frames = [];
+    document.getElementById('empty').style.display = 'block';
+    document.getElementById('stage').innerHTML = '';
+    document.getElementById('counter').textContent = '';
+  } else if (msg.type === 'render') {
+    frames = msg.frames;
+    document.getElementById('empty').style.display = 'none';
+    document.getElementById('counter').textContent =
+      frames.length + ' frame' + (frames.length === 1 ? '' : 's');
+    for (const f of frames) assignDepths(f);
+    render();
+    pushSnapshot();
+  }
+};
+
+function assignDepths(frame) {
+  const items = frame.items;
+  items.forEach(it => { it.area = it.w * it.h; it.depth = 0; });
+  const sorted = [...items].sort((a, b) => b.area - a.area);
+  for (let i = 0; i < sorted.length; i++) {
+    const it = sorted[i];
+    let depth = 0;
+    for (let j = 0; j < i; j++) {
+      const p = sorted[j];
+      if (
+        it.x >= p.x && it.y >= p.y &&
+        it.x + it.w <= p.x + p.w &&
+        it.y + it.h <= p.y + p.h &&
+        !(it.x === p.x && it.y === p.y && it.w === p.w && it.h === p.h)
+      ) {
+        depth = Math.max(depth, p.depth + 1);
+      }
+    }
+    it.depth = depth;
+  }
+}
+
+function render() {
+  const stage = document.getElementById('stage');
+  stage.innerHTML = '';
+  const showGap = document.getElementById('showGap').checked;
+  const showPad = document.getElementById('showPad').checked;
+  const minValue = parseInt(document.getElementById('minValue').value, 10) || 0;
+  const maxDepth = parseInt(document.getElementById('maxDepth').value, 10) || 99;
+  const outsideThreshold = parseInt(document.getElementById('outsideThreshold').value, 10) || 0;
+
+  frames.forEach((frame, idx) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'frame-wrap';
+
+    const title = document.createElement('div');
+    title.className = 'frame-title';
+    title.textContent = frame.name;
+    wrap.appendChild(title);
+
+    const canvas = document.createElement('div');
+    canvas.className = 'frame-canvas';
+    canvas.id = 'canvas-' + idx;
+
+    if (frame.image) {
+      const img = document.createElement('img');
+      const blob = new Blob([frame.image], { type: 'image/png' });
+      img.src = URL.createObjectURL(blob);
+      canvas.appendChild(img);
+    } else {
+      const bg = document.createElement('div');
+      bg.style.width = (frame.width * SCALE) + 'px';
+      bg.style.height = (frame.height * SCALE) + 'px';
+      bg.style.background = 'white';
+      bg.style.border = '1px dashed #ccc';
+      canvas.appendChild(bg);
+    }
+
+    const svg = buildSvg(frame, showGap, showPad, minValue, maxDepth, outsideThreshold);
+    canvas.appendChild(svg);
+
+    wrap.appendChild(canvas);
+    stage.appendChild(wrap);
+  });
+}
+
+function buildSvg(frame, showGap, showPad, minValue, maxDepth, outsideThreshold) {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  const svgW = frame.width * SCALE;
+  const svgH = frame.height * SCALE;
+  svg.setAttribute('width', svgW);
+  svg.setAttribute('height', svgH);
+
+  const bands = [];
+
+  for (const item of frame.items) {
+    if (item.depth > maxDepth) continue;
+
+    const x = item.x * SCALE;
+    const y = item.y * SCALE;
+    const w = item.w * SCALE;
+    const h = item.h * SCALE;
+
+    if (showPad) {
+      if (item.pt >= minValue && item.pt > 0) {
+        bands.push({ x, y, w, h: item.pt * SCALE, value: item.pt, type: 'pad', measureAxis: 'y' });
+      }
+      if (item.pb >= minValue && item.pb > 0) {
+        bands.push({ x, y: y + h - item.pb * SCALE, w, h: item.pb * SCALE, value: item.pb, type: 'pad', measureAxis: 'y' });
+      }
+      if (item.pl >= minValue && item.pl > 0) {
+        const bandH = h - (item.pt + item.pb) * SCALE;
+        bands.push({ x, y: y + item.pt * SCALE, w: item.pl * SCALE, h: bandH, value: item.pl, type: 'pad', measureAxis: 'x' });
+      }
+      if (item.pr >= minValue && item.pr > 0) {
+        const bandH = h - (item.pt + item.pb) * SCALE;
+        bands.push({ x: x + w - item.pr * SCALE, y: y + item.pt * SCALE, w: item.pr * SCALE, h: bandH, value: item.pr, type: 'pad', measureAxis: 'x' });
+      }
+    }
+
+    if (showGap && item.gap >= minValue && item.gap > 0 && item.children.length > 1) {
+      const gapPx = item.gap * SCALE;
+      for (let i = 0; i < item.children.length - 1; i++) {
+        const a = item.children[i];
+        const b = item.children[i + 1];
+        if (item.direction === 'HORIZONTAL') {
+          const bx = (a.x + a.w) * SCALE;
+          const by = Math.min(a.y, b.y) * SCALE;
+          const bh = Math.max(a.y + a.h, b.y + b.h) * SCALE - by;
+          bands.push({ x: bx, y: by, w: gapPx, h: bh, value: item.gap, type: 'gap', measureAxis: 'x' });
+        } else {
+          const by = (a.y + a.h) * SCALE;
+          const bx = Math.min(a.x, b.x) * SCALE;
+          const bw = Math.max(a.x + a.w, b.x + b.w) * SCALE - bx;
+          bands.push({ x: bx, y: by, w: bw, h: gapPx, value: item.gap, type: 'gap', measureAxis: 'y' });
+        }
+      }
+    }
+  }
+
+  // Draw bands
+  for (const b of bands) {
+    const fill = b.type === 'gap' ? GAP_FILL : PAD_FILL;
+    const stroke = b.type === 'gap' ? GAP_STROKE : PAD_STROKE;
+    drawRect(svg, b.x, b.y, b.w, b.h, fill, stroke);
+  }
+
+  // Labels
+  const labels = [];
+  for (const b of bands) {
+    const bandSize = b.measureAxis === 'x' ? b.w : b.h;
+    const threshold = outsideThreshold * SCALE;
+    const placeOutside = bandSize <= threshold;
+    labels.push(makeLabel(b, placeOutside, svgW, svgH));
+  }
+
+  resolveCollisions(labels);
+
+  for (const L of labels) {
+    if (L.leader) drawLeader(svg, L);
+    drawLabel(svg, L);
+  }
+
+  return svg;
+}
+
+function makeLabel(band, placeOutside, svgW, svgH) {
+  const text = String(band.value);
+  const w = text.length * CHAR_W + LABEL_PAD_X * 2;
+  const h = LABEL_H;
+
+  let cx, cy, leader = null;
+
+  if (!placeOutside) {
+    cx = band.x + band.w / 2;
+    cy = band.y + band.h / 2;
+  } else {
+    if (band.measureAxis === 'y') {
+      // band is a horizontal strip (measuring vertical distance) - place label to side
+      const bandCenterY = band.y + band.h / 2;
+      const bandRightX = band.x + band.w;
+      const bandLeftX = band.x;
+      const roomRight = svgW - bandRightX;
+      const roomLeft = bandLeftX;
+      const needed = w + LEADER_OFFSET + 4;
+      const toRight = roomRight >= needed || roomRight >= roomLeft;
+      const anchorX = toRight ? bandRightX : bandLeftX;
+      const anchorY = bandCenterY;
+      cx = toRight ? anchorX + LEADER_OFFSET + w / 2 : anchorX - LEADER_OFFSET - w / 2;
+      cy = anchorY;
+      leader = {
+        x1: anchorX, y1: anchorY,
+        x2: toRight ? cx - w / 2 : cx + w / 2,
+        y2: cy
+      };
+    } else {
+      // band is a vertical strip (measuring horizontal distance) - place label above/below
+      const bandCenterX = band.x + band.w / 2;
+      const bandTopY = band.y;
+      const bandBottomY = band.y + band.h;
+      const roomBelow = svgH - bandBottomY;
+      const roomAbove = bandTopY;
+      const needed = h + LEADER_OFFSET + 4;
+      const toBelow = roomBelow >= needed || roomBelow >= roomAbove;
+      const anchorX = bandCenterX;
+      const anchorY = toBelow ? bandBottomY : bandTopY;
+      cx = anchorX;
+      cy = toBelow ? anchorY + LEADER_OFFSET + h / 2 : anchorY - LEADER_OFFSET - h / 2;
+      leader = {
+        x1: anchorX, y1: anchorY,
+        x2: cx,
+        y2: toBelow ? cy - h / 2 : cy + h / 2
+      };
+    }
+
+    cx = Math.max(w / 2 + 2, Math.min(svgW - w / 2 - 2, cx));
+    cy = Math.max(h / 2 + 2, Math.min(svgH - h / 2 - 2, cy));
+  }
+
+  return {
+    cx, cy, w, h,
+    value: band.value,
+    type: band.type,
+    placeOutside,
+    measureAxis: band.measureAxis,
+    leader,
+  };
+}
+
+function resolveCollisions(labels) {
+  const MAX_ITER = 8;
+  const PAD = 2;
+
+  for (let iter = 0; iter < MAX_ITER; iter++) {
+    let moved = false;
+    for (let i = 0; i < labels.length; i++) {
+      for (let j = i + 1; j < labels.length; j++) {
+        const A = labels[i];
+        const B = labels[j];
+        if (!overlap(A, B, PAD)) continue;
+        const aOut = A.placeOutside;
+        const bOut = B.placeOutside;
+        if (!aOut && !bOut) continue;
+
+        const target = aOut ? A : B;
+        const other = target === A ? B : A;
+        const shiftAxis = target.measureAxis === 'y' ? 'y' : 'x';
+        const needed = shiftAxis === 'y'
+          ? (target.h / 2 + other.h / 2 + PAD) - Math.abs(target.cy - other.cy)
+          : (target.w / 2 + other.w / 2 + PAD) - Math.abs(target.cx - other.cx);
+        if (needed <= 0) continue;
+        const dir = shiftAxis === 'y'
+          ? (target.cy >= other.cy ? 1 : -1)
+          : (target.cx >= other.cx ? 1 : -1);
+        if (shiftAxis === 'y') {
+          target.cy += dir * needed;
+          if (target.leader) target.leader.y2 = target.cy - Math.sign(target.cy - target.leader.y1) * (target.h / 2);
+        } else {
+          target.cx += dir * needed;
+          if (target.leader) target.leader.x2 = target.cx - Math.sign(target.cx - target.leader.x1) * (target.w / 2);
+        }
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+}
+
+function overlap(A, B, pad) {
+  return (
+    Math.abs(A.cx - B.cx) < (A.w / 2 + B.w / 2 + pad) &&
+    Math.abs(A.cy - B.cy) < (A.h / 2 + B.h / 2 + pad)
+  );
+}
+
+function drawRect(svg, x, y, w, h, fill, stroke) {
+  if (w <= 0 || h <= 0) return;
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const r = document.createElementNS(svgNS, 'rect');
+  r.setAttribute('x', x);
+  r.setAttribute('y', y);
+  r.setAttribute('width', w);
+  r.setAttribute('height', h);
+  r.setAttribute('fill', fill);
+  r.setAttribute('stroke', stroke);
+  r.setAttribute('stroke-width', '1');
+  r.setAttribute('stroke-dasharray', '3 2');
+  svg.appendChild(r);
+}
+
+function drawLeader(svg, L) {
+  if (!L.leader) return;
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const line = document.createElementNS(svgNS, 'line');
+  line.setAttribute('x1', L.leader.x1);
+  line.setAttribute('y1', L.leader.y1);
+  line.setAttribute('x2', L.leader.x2);
+  line.setAttribute('y2', L.leader.y2);
+  line.setAttribute('stroke', L.type === 'gap' ? GAP_STROKE : PAD_STROKE);
+  line.setAttribute('stroke-width', '1');
+  svg.appendChild(line);
+
+  const dot = document.createElementNS(svgNS, 'circle');
+  dot.setAttribute('cx', L.leader.x1);
+  dot.setAttribute('cy', L.leader.y1);
+  dot.setAttribute('r', 1.5);
+  dot.setAttribute('fill', L.type === 'gap' ? GAP_STROKE : PAD_STROKE);
+  svg.appendChild(dot);
+}
+
+function drawLabel(svg, L) {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const fill = L.type === 'gap' ? GAP_STROKE : PAD_STROKE;
+  const g = document.createElementNS(svgNS, 'g');
+
+  const rect = document.createElementNS(svgNS, 'rect');
+  rect.setAttribute('x', L.cx - L.w / 2);
+  rect.setAttribute('y', L.cy - L.h / 2);
+  rect.setAttribute('width', L.w);
+  rect.setAttribute('height', L.h);
+  rect.setAttribute('rx', 3);
+  rect.setAttribute('fill', fill);
+
+  const t = document.createElementNS(svgNS, 'text');
+  t.setAttribute('x', L.cx);
+  t.setAttribute('y', L.cy + 4);
+  t.setAttribute('text-anchor', 'middle');
+  t.setAttribute('font-size', LABEL_FONT);
+  t.setAttribute('font-weight', '700');
+  t.setAttribute('font-family', 'sans-serif');
+  t.setAttribute('fill', 'white');
+  t.textContent = String(L.value);
+
+  g.appendChild(rect);
+  g.appendChild(t);
+  svg.appendChild(g);
+}
+
+['showGap', 'showPad', 'minValue', 'maxDepth', 'outsideThreshold'].forEach(id => {
+  document.getElementById(id).addEventListener('input', () => { render(); pushSnapshot(); });
+  document.getElementById(id).addEventListener('change', () => { render(); pushSnapshot(); });
+});
+
+document.getElementById('download').onclick = async () => {
+  if (frames.length === 0) return;
+  const rendered = [];
+  for (let i = 0; i < frames.length; i++) {
+    const c = await frameToCanvas(frames[i], i);
+    if (c) rendered.push(c);
+  }
+  if (rendered.length === 0) return;
+
+  const gap = 24;
+  const totalW = Math.max(...rendered.map(c => c.width));
+  const totalH = rendered.reduce((s, c) => s + c.height, 0) + gap * (rendered.length - 1);
+
+  const out = document.createElement('canvas');
+  out.width = totalW;
+  out.height = totalH;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, totalW, totalH);
+
+  let yOff = 0;
+  for (const c of rendered) {
+    ctx.drawImage(c, 0, yOff);
+    yOff += c.height + gap;
+  }
+
+  out.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'spacing-overlay.png';
+    a.click();
+  });
+};
+
+async function frameToCanvas(frame, idx) {
+  const canvas = document.createElement('canvas');
+  canvas.width = frame.width * SCALE;
+  canvas.height = frame.height * SCALE;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (frame.image) {
+    await new Promise((resolve) => {
+      const img = new Image();
+      const blob = new Blob([frame.image], { type: 'image/png' });
+      img.onload = () => { ctx.drawImage(img, 0, 0); resolve(); };
+      img.onerror = resolve;
+      img.src = URL.createObjectURL(blob);
+    });
+  }
+
+  const wrapper = document.getElementById('canvas-' + idx);
+  if (!wrapper) return canvas;
+  const svg = wrapper.querySelector('svg');
+  if (!svg) return canvas;
+
+  const svgData = new XMLSerializer().serializeToString(svg);
+  const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(svgBlob);
+
+  await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => { ctx.drawImage(img, 0, 0); URL.revokeObjectURL(url); resolve(); };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(); };
+    img.src = url;
+  });
+
+  return canvas;
+}
+
+// --- Companion HTTP (pushes annotated screenshots to MCP server) ---
+
+const COMPANION_URL = 'http://localhost:3846';
+let companionConnected = false;
+let pushTimer = null;
+const PUSH_DEBOUNCE = 300; // ms
+
+function log(msg) {
+  console.log('[spacing-overlay]', msg);
+}
+
+async function checkCompanion() {
+  try {
+    log('Pinging companion...');
+    const res = await fetch(COMPANION_URL + '/health');
+    companionConnected = res.ok;
+    log('Ping result: ' + res.status);
+  } catch (e) {
+    companionConnected = false;
+    log('Ping failed: ' + e.message);
+  }
+  updateCompanionStatus(companionConnected);
+  if (!companionConnected) setTimeout(checkCompanion, 5000);
+}
+
+function updateCompanionStatus(connected) {
+  let dot = document.getElementById('companion-status');
+  if (!dot) {
+    dot = document.createElement('span');
+    dot.id = 'companion-status';
+    dot.style.cssText = 'width:8px;height:8px;border-radius:50%;display:inline-block;margin-left:4px;';
+    dot.title = 'MCP companion';
+    document.getElementById('toolbar').appendChild(dot);
+  }
+  dot.style.background = connected ? '#34c759' : '#999';
+  dot.title = connected ? 'MCP companion connected' : 'MCP companion disconnected';
+}
+
+function pushSnapshot() {
+  if (frames.length === 0) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(async () => {
+    try {
+      log('Preparing snapshot...');
+      const rendered = [];
+      for (let i = 0; i < frames.length; i++) {
+        const c = await frameToCanvas(frames[i], i);
+        if (c) rendered.push(c);
+      }
+      if (rendered.length === 0) { log('No rendered frames'); return; }
+
+      const gap = 24;
+      const totalW = Math.max(...rendered.map(c => c.width));
+      const totalH = rendered.reduce((s, c) => s + c.height, 0) + gap * (rendered.length - 1);
+
+      const out = document.createElement('canvas');
+      out.width = totalW;
+      out.height = totalH;
+      const ctx = out.getContext('2d');
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, totalW, totalH);
+
+      let yOff = 0;
+      for (const c of rendered) {
+        ctx.drawImage(c, 0, yOff);
+        yOff += c.height + gap;
+      }
+
+      const base64 = out.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+
+      const spacing = frames.map(f => ({
+        name: f.name,
+        width: f.width,
+        height: f.height,
+        items: f.items.map(it => ({
+          name: it.name,
+          x: it.x, y: it.y, w: it.w, h: it.h,
+          direction: it.direction,
+          gap: it.gap,
+          pt: it.pt, pr: it.pr, pb: it.pb, pl: it.pl,
+        })),
+      }));
+
+      const body = JSON.stringify({
+        type: 'snapshot',
+        image: base64,
+        spacing: spacing,
+        frameName: frames.map(f => f.name).join(', '),
+        frameCount: frames.length,
+      });
+
+      log('Sending snapshot (' + body.length + ' bytes)...');
+      const res = await fetch(COMPANION_URL + '/snapshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body,
+      });
+      log('Snapshot response: ' + res.status);
+      companionConnected = res.ok;
+      updateCompanionStatus(companionConnected);
+    } catch (e) {
+      log('Snapshot send failed: ' + e.message);
+      companionConnected = false;
+      updateCompanionStatus(false);
+    }
+  }, PUSH_DEBOUNCE);
+}
+
+checkCompanion();
+</script>
+</body>
+</html>

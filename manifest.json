@@ -1,0 +1,14 @@
+{
+  "name": "Spacing Overlay",
+  "id": "spacing-overlay-local",
+  "api": "1.0.0",
+  "main": "code.js",
+  "editorType": ["dev"],
+  "capabilities": ["inspect", "codegen"],
+  "codegenLanguages": [{ "label": "Spacing Data", "value": "spacing" }],
+  "ui": "ui.html",
+  "networkAccess": {
+    "allowedDomains": ["http://localhost:3846"],
+    "reasoning": "Sends annotated screenshots to local MCP companion server for Claude Code integration"
+  }
+}
